@@ -152,7 +152,7 @@ function loadInfo(r) {
 }
 const cameras = info => Object.entries(info.features || {}).filter(([, f]) => f.dtype === 'video').map(([k]) => k)
   .sort((a, b) => {
-    const rank = k => { const i = CAMERA_HINTS.findIndex(h => k.toLowerCase().includes(h)); return i < 0 ? 99 : i; };
+    const rank = k => { k = k.toLowerCase(); if (/tactile|marker|depth/.test(k)) return 100; const i = CAMERA_HINTS.findIndex(h => k.includes(h)); return i < 0 ? 99 : i; };
     return rank(a) - rank(b) || a.localeCompare(b);
   });
 
@@ -330,9 +330,11 @@ function pump() {
     active++;
     (async () => {
       try {
-        const ref = await el._load();
+        let ref = await el._load();
         if (!ref) return;
-        const url = await grabFrame(ref.url, ref.t);
+        let url;
+        try { url = await grabFrame(ref.url, ref.t); }
+        catch (e) { if (!ref.fallback || !(ref = await ref.fallback())) throw e; url = await grabFrame(ref.url, ref.t); }
         if (!el.isConnected) return;
         el.querySelector('img').src = url;
         el.classList.add('loaded');
@@ -402,7 +404,14 @@ const coverOf = (ds, g) => async () => {
     return { url: ref.url, t: ref.from + Math.min(1, (ref.to - ref.from) / 2) };
   }
   if (!g.info) { applyInfo(g, await loadInfo(g.root)); g.repaint?.(); scheduleStats(ds); }
-  return coverRef(g.root, g.info);
+  const ref = coverRef(g.root, g.info);
+  // v3 file numbering doesn't always start at 000: fall back to the first episode's real video file.
+  if (ref && isV3(g.info)) ref.fallback = async () => {
+    const ep = (await loadEpisodes(g.root))[0];
+    const v = ep && videoRef(g.root, g.info, ep, cameras(g.info)[0]);
+    return v && { url: v.url, t: v.from + Math.min(1, (v.to - v.from) / 2) };
+  };
+  return ref;
 };
 
 // Robots mode needs every group's info.json (one small read each, cached for a week).
