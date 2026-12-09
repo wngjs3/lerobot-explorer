@@ -512,7 +512,7 @@ function drawOverview(ds) {
   else facets.classList.add('hidden');
   const rows = ds.groups.filter(g => (!q || g.label.toLowerCase().includes(q) || (g.robot || '').toLowerCase().includes(q))
     && (ds.kind !== 'merged' || facetMatch(g.label, state.facet))
-    && (!state.robot || (g.failed ? (g.gated ? '🔒 gated' : 'unreadable') : robotOf(g)) === state.robot)).sort(order);
+    && (!state.robot || (g.failed ? (g.gated ? '🔒 gated' : 'unreadable') : robotOf(g)) === state.robot)).sort((a, b) => (!!(a.gated && !a.info) - !!(b.gated && !b.info)) || order(a, b)); // locked ones last
   const shown = rows.slice(0, MAX_CARDS);
   const withAll = ds.all && !q && !Object.values(state.facet).some(Boolean);
   if (withAll) shown.unshift(ds.all);
@@ -857,7 +857,7 @@ async function route() {
     if (e instanceof GatedError || e instanceof AuthError) {
       const link = ds.repo ? `${HFD}/${ds.repo}` : key && !key.startsWith('*') ? `${HFD}/${ds.kind === 'repos' ? key : ds.repo}` : 'https://huggingface.co';
       msg(token
-        ? `This Hugging Face account has no access yet. <a href="${link}" target="_blank" rel="noreferrer">Request access ↗</a>, then reload.`
+        ? `This Hugging Face account has no access to this repo yet. Open it on <a href="${link}" target="_blank" rel="noreferrer">Hugging Face ↗</a>, fill in the short form and agree (approval is instant for most), then reload. Each gated repo is approved separately.`
         : `This dataset is gated. <a href="#" id="ask-token">Add a Hugging Face token</a> (after <a href="${link}" target="_blank" rel="noreferrer">requesting access ↗</a>).`, true);
       $('ask-token')?.addEventListener('click', ev => { ev.preventDefault(); showGate(); });
     } else msg(e.message);
