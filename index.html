@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>LeRobot Explorer</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="gate" class="hidden">
+  <form id="gate-form">
+    <p class="gate-title" id="gate-title">A Hugging Face token is needed for gated datasets. It stays in this browser and is shared with the other explorers.</p>
+    <input id="gate-token" type="password" placeholder="hf_…" autocomplete="off" spellcheck="false">
+    <button>Save</button>
+    <button type="button" id="gate-cancel" class="ghost">Cancel</button>
+    <p id="gate-error"></p>
+  </form>
+</div>
+<header id="top">
+  <nav class="datasets" id="nav">
+    <a href="/yam-data-hub/" class="hub" title="All datasets">Hub</a>
+    <a href="/abc-robot-explorer/">ABC-130k</a>
+    <a href="/web-robot-explorer/">WEB</a>
+    <a href="/molmoact-robot-explorer/">MolmoAct</a>
+  </nav>
+  <div class="tools">
+    <input id="search" type="search" placeholder="Search">
+    <select id="sort"></select>
+    <button id="view-toggle" title="Gallery / list"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></button>
+    <button id="token-btn" title="Hugging Face token"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3m-3 3 3 3m-6 0 2 2"/></svg></button>
+  </div>
+</header>
+<div id="ratelimit" class="hidden"></div>
+<main id="main">
+  <section id="overview">
+    <div class="ds-head"><h1 id="ds-title"></h1><span id="ds-note"></span><span class="modes" id="modes"><a href="#" data-mode="dataset">datasets</a><a href="#" data-mode="robot">robots</a></span><span id="robot-filter"></span><a id="ds-hf" target="_blank" rel="noreferrer">HF ↗</a></div>
+    <div id="stats"></div>
+    <div id="facets" class="panel hidden"></div>
+    <div id="tasks" class="grid"></div>
+    <p id="more" class="hint"></p>
+  </section>
+  <section id="task" class="hidden">
+    <div class="task-head">
+      <a id="back" href="#/">←</a>
+      <h1 id="task-title"></h1>
+      <span id="task-meta"></span>
+      <a id="task-hf" target="_blank" rel="noreferrer">HF ↗</a>
+    </div>
+    <p id="task-prompt"></p>
+    <div id="ep-facets" class="panel hidden"></div>
+    <div id="len-hist" class="panel"></div>
+    <div id="episodes" class="grid eps"></div>
+    <div id="sentinel"></div>
+  </section>
+  <p id="message"></p>
+</main>
+<dialog id="player">
+  <div class="pv-head">
+    <div class="pv-titles">
+      <h2 id="pv-title"></h2>
+      <code id="pv-id"></code>
+      <p id="pv-instr"></p>
+      <p id="pv-subtask"></p>
+    </div>
+    <div class="pv-actions">
+      <span id="pv-status"></span>
+      <button id="pv-prev" title="Previous (↑)">↑</button>
+      <button id="pv-next" title="Next (↓)">↓</button>
+      <button id="pv-close" title="Close (Esc)">✕</button>
+    </div>
+  </div>
+  <div id="pv-cams"></div>
+  <div class="pv-bar">
+    <button id="pv-play">▶</button>
+    <span id="pv-time">0:00</span>
+    <input id="pv-seek" type="range" min="0" step="0.01" value="0">
+    <span id="pv-total">0:00</span>
+    <select id="pv-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+  </div>
+  <div id="pv-subtasks"></div>
+  <div class="pv-charts">
+    <div><span id="pv-chart-left-label">state</span><canvas id="pv-chart-left"></canvas></div>
+    <div><span id="pv-chart-right-label">right arm · state</span><canvas id="pv-chart-right"></canvas></div>
+  </div>
+</dialog>
+</body>
+</html>
