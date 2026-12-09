@@ -347,7 +347,7 @@ const lazy = (el, fn) => { el._load = fn; observer.observe(el); };
 
 // ---------- overview ----------
 const msg = (t, html = false) => { html ? $('message').innerHTML = t || '' : $('message').textContent = t || ''; };
-const state = { sort: ls.get('lr-sort') || 'episodes', epSort: ls.get('lr-ep-sort') || 'index', view: ls.get('lr-view') || 'grid', mode: 'dataset', robot: null, facet: {}, ds: null };
+const state = { sort: ls.get('lr-sort') || 'episodes', epSort: ls.get('lr-ep-sort') || 'index', view: ls.get('lr-view') || 'table', mode: 'dataset', robot: null, facet: {}, ds: null };
 const SORTS = {
   episodes: [g => g.episodes ?? -1, -1], hours: [g => g.hours ?? -1, -1],
   avg: [g => g.episodes ? g.hours * 3600 / g.episodes : -1, -1], name: [g => g.label.toLowerCase(), 1],
