@@ -13,7 +13,7 @@ const DATASETS = [
     note: 'The LeRobot ports of the Open X-Embodiment datasets, one card per source dataset' },
   { id: 'robocoin', title: 'RoboCOIN', short: 'RoboCOIN', kind: 'repos', author: 'RoboCOIN',
     note: 'One dataset per robot × task, many embodiments; some are gated' },
-  { id: 'tacverse', title: 'TacVerse', short: 'TacVerse', kind: 'folders', repo: 'TacVerse/TacVerse', roots: ['taccap-g1', 'xtac-umi-g1'], gated: true,
+  { id: 'tacverse', title: 'TacVerse', short: 'TacVerse', kind: 'folders', repo: 'TacVerse/TacVerse', roots: ['taccap-g1', 'xtac-umi-g1'], gated: true, hideCams: /tactile/i,
     note: 'Bimanual visuo-tactile (UMI grippers with Xense sensors), one folder per task; gated' },
   { id: 'agibot', title: 'AgiBot World 2026', short: 'AgiBot', kind: 'folders', repo: 'RomanTHT/AgibotWorld2026-Lerobot3.0', taskTitles: true, nested: true,
     roots: ['ImitationLearning/CommercialSpaces', 'ImitationLearning/Home', 'ReinforcementLearning/Home', 'ReinforcementLearning/Industry', 'RichInteraction/CommercialSpaces', 'RichInteraction/Home'],
@@ -692,7 +692,8 @@ async function openEpisode(list, i) {
   $('pv-prev').disabled = i === 0; $('pv-prev').onclick = () => openEpisode(list, i - 1);
   $('pv-next').disabled = i === list.length - 1; $('pv-next').onclick = () => openEpisode(list, i + 1);
   if (!$('player').open) $('player').showModal();
-  const cams = cameras(info), n = cams.length;
+  const all = cameras(info), shown = state.ds?.hideCams ? all.filter(c => !state.ds.hideCams.test(c)) : all;
+  const cams = shown.length ? shown : all, n = cams.length;
   $('pv-cams').style.setProperty('--cols', n <= 3 ? n : n === 4 ? 2 : n <= 6 ? 3 : 4);
   s.cams = cams.map(cam => {
     const fig = document.createElement('figure');
