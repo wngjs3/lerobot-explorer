@@ -15,6 +15,10 @@ const DATASETS = [
     note: 'One dataset per robot × task, many embodiments; some are gated' },
   { id: 'tacverse', title: 'TacVerse', short: 'TacVerse', kind: 'folders', repo: 'TacVerse/TacVerse', roots: ['taccap-g1', 'xtac-umi-g1'], gated: true,
     note: 'Bimanual visuo-tactile (UMI grippers with Xense sensors), one folder per task; gated' },
+  { id: 'agibot', title: 'AgiBot World 2026', short: 'AgiBot', kind: 'folders', repo: 'RomanTHT/AgibotWorld2026-Lerobot3.0', taskTitles: true, nested: true,
+    roots: ['ImitationLearning/CommercialSpaces', 'ImitationLearning/Home', 'ReinforcementLearning/Home', 'ReinforcementLearning/Industry', 'RichInteraction/CommercialSpaces', 'RichInteraction/Home'],
+    source: 'agibot-world/AgiBotWorld2026',
+    note: 'AgiBot G2 humanoid, real homes / shops / factories, one folder per task (community LeRobot v3.0 port of the official release); CC BY-NC-SA 4.0' },
 ];
 const DS = Object.fromEntries(DATASETS.map(d => [d.id, d]));
 
@@ -265,9 +269,18 @@ async function loadGroups(ds) {
     ds.all = { key: '*', label: 'All episodes', root: r, eps, episodes: eps.length, frames: eps.reduce((a, e) => a + e.length, 0), info };
     ds.all.hours = ds.all.frames / info.fps / 3600;
   } else if (ds.kind === 'folders') {
-    const dirs = [];
-    for (const top of ds.roots) for (const d of await tree(ds.repo, top, false)) if (d.dir) dirs.push(d.path);
-    ds.groups = dirs.map(p => ({ key: p, label: p.split('/').pop(), sub: p.split('/')[0], root: root(ds.repo, p + '/') }));
+    // nested: a task folder without meta/ holds several LeRobot roots one level down (cached, it costs a listing per folder)
+    const list = async () => {
+      const tops = await Promise.all(ds.roots.map(top => tree(ds.repo, top, false)));
+      const dirs = tops.flat().filter(d => d.dir).map(d => d.path);
+      if (!ds.nested) return dirs.map(p => [p, p.split('/').pop()]);
+      const kids = await Promise.all(dirs.map(p => tree(ds.repo, p, false)));
+      return dirs.flatMap((p, i) => kids[i].some(k => k.dir && k.path.endsWith('/meta'))
+        ? [[p, p.split('/').pop()]]
+        : kids[i].filter(k => k.dir).map(k => [k.path, k.path.split('/').slice(-2).join(' ')]));
+    };
+    const dirs = ds.nested ? await cachedJSON(`dirs:${ds.id}`, WEEK, list) : await list();
+    ds.groups = dirs.map(([p, name]) => ({ key: p, label: name, sub: p.split('/').slice(0, ds.roots[0].split('/').length).join(' · '), root: root(ds.repo, p + '/') }));
   } else {
     const ids = await cachedJSON(`repos:${ds.id}`, WEEK, async () => ds.collection
       ? (await (await hf(`${HAPI}/collections/${ds.collection}`)).json()).items.filter(i => i.type === 'dataset').map(i => [i.id, !!i.gated])
@@ -275,6 +288,16 @@ async function loadGroups(ds) {
     ds.groups = ids.map(([id, gated]) => ({ key: id, label: id.split('/').pop(), gated, root: root(id) }));
   }
   return ds.groups;
+}
+// Folders named by number (task_3400): show the first task string instead. v3 keeps them in meta/tasks.parquet.
+function loadTaskTitle(ds, g) {
+  if (!ds.taskTitles || g.task != null || !g.info) return;
+  g.task = '';
+  const r = g.root;
+  cachedJSON(`task:${r.key}`, WEEK, async () => isV3(g.info)
+    ? String((await readParquet(fileUrl(r, 'meta/tasks.parquet'), n => n === 'task'))[0]?.task ?? '')
+    : String(JSON.parse((await (await hf(fileUrl(r, 'meta/tasks.jsonl'))).text()).split('\n')[0] || '{}').task ?? ''))
+    .then(t => { g.task = t.trim().replace(/\.$/, ''); g.repaint?.(); }).catch(() => {});
 }
 function applyInfo(g, info) {
   g.info = info;
@@ -404,6 +427,7 @@ const coverOf = (ds, g) => async () => {
     return { url: ref.url, t: ref.from + Math.min(1, (ref.to - ref.from) / 2) };
   }
   if (!g.info) { applyInfo(g, await loadInfo(g.root)); g.repaint?.(); scheduleStats(ds); }
+  loadTaskTitle(ds, g);
   const ref = coverRef(g.root, g.info);
   // v3 file numbering doesn't always start at 000: fall back to the first episode's real video file.
   if (ref && isV3(g.info)) ref.fallback = async () => {
@@ -464,10 +488,11 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
     let el, paint;
     if (table) {
       el = document.createElement('tr');
-      el.innerHTML = `<td class="thumb"><img alt=""></td><td>${g.gated ? '🔒 ' : ''}${esc(title)}<small></small></td>${g.robotKey ? `<td>${fmt(g.groups.length)}</td>` : ''}<td></td><td></td><td></td>`;
+      el.innerHTML = `<td class="thumb"><img alt=""></td><td>${g.gated ? '🔒 ' : ''}<span class="t">${esc(title)}</span><small></small></td>${g.robotKey ? `<td>${fmt(g.groups.length)}</td>` : ''}<td></td><td></td><td></td>`;
       el.onclick = () => { location.hash = href(g); };
       paint = () => {
-        el.querySelector('small').textContent = [g.sub, !g.robotKey && g.robot].filter(Boolean).join(' · ');
+        if (g.task) el.querySelector('.t').textContent = g.task;
+        el.querySelector('small').textContent = [g.task && g.label, g.sub, !g.robotKey && g.robot].filter(Boolean).join(' · ');
         const c = el.children, n = nums(g), o = c.length - 3;
         n.forEach((v, k) => { c[o + k].textContent = v; });
       };
@@ -476,8 +501,9 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
       el = document.createElement('a');
       el.className = 'card' + (g.key === '*' ? ' all' : '');
       el.href = href(g);
-      el.innerHTML = `<div class="cover"><img alt=""><span class="rank">${g.key === '*' ? 'all' : i + rankFrom}</span>${g.gated ? '<span class="lock" title="Gated on Hugging Face">🔒</span>' : ''}<h3>${esc(title)}</h3></div><div class="info"><p class="sub"></p><p class="nums"></p><i class="bar"></i></div>`;
+      el.innerHTML = `<div class="cover"><img alt=""><span class="rank">${g.key === '*' ? 'all' : i + rankFrom}</span>${g.gated ? '<span class="lock" title="Gated on Hugging Face">🔒</span>' : ''}<h3 class="t">${esc(title)}</h3></div><div class="info"><p class="sub"></p><p class="nums"></p><i class="bar"></i></div>`;
       paint = () => {
+        if (g.task) el.querySelector('.t').textContent = g.task;
         el.querySelector('.sub').textContent = g.robotKey ? `${fmt(g.groups.length)} datasets` : [g.sub, g.robot].filter(Boolean).join(' · ');
         const [e, h, a] = nums(g);
         el.querySelector('.nums').innerHTML = g.episodes == null ? '…' : `<b>${e}</b> ep · <b>${h}</b> h · ${a} s/ep`;
@@ -519,7 +545,7 @@ function drawOverview(ds) {
   const facets = $('facets');
   if (ds.kind === 'merged') drawFacets(facets, ds.groups, g => g.label, g => g.episodes, state.facet, () => drawOverview(ds));
   else facets.classList.add('hidden');
-  const rows = ds.groups.filter(g => (!q || g.label.toLowerCase().includes(q) || (g.robot || '').toLowerCase().includes(q))
+  const rows = ds.groups.filter(g => (!q || g.label.toLowerCase().includes(q) || (g.task || '').toLowerCase().includes(q) || (g.robot || '').toLowerCase().includes(q))
     && (ds.kind !== 'merged' || facetMatch(g.label, state.facet))
     && (!state.robot || (g.failed ? (g.gated ? '🔒 gated' : 'unreadable') : robotOf(g)) === state.robot)).sort((a, b) => (!!(a.gated && !a.info) - !!(b.gated && !b.info)) || order(a, b)); // locked ones last
   const shown = rows.slice(0, MAX_CARDS);
@@ -559,7 +585,8 @@ async function renderGroup(ds, key) {
   $('task-hf').href = ds.kind === 'merged' ? `${HFD}/${ds.repo}` : treeUrl(r);
   Object.assign(v, { root: r, info, items: eps });
   const tasks = new Set(eps.map(e => e.task).filter(Boolean));
-  if (ds.kind !== 'merged' && tasks.size === 1) $('task-prompt').textContent = `“${[...tasks][0]}”`;
+  if (ds.taskTitles && tasks.size) $('task-title').textContent = `${[...tasks][0].trim().replace(/\.$/, '')} · ${key.split('/').pop()}`;
+  else if (ds.kind !== 'merged' && tasks.size === 1) $('task-prompt').textContent = `“${[...tasks][0]}”`;
   const secs = eps.reduce((a, e) => a + e.length, 0) / info.fps;
   $('task-meta').textContent = [`${fmt(eps.length)} ep`, `${(secs / 3600).toFixed(1)} h`, `${(secs / eps.length).toFixed(1)} s/ep`, `${info.fps} fps`,
     `${cameras(info).length} cameras`, info.robot_type && info.robot_type !== 'unknown' && info.robot_type, `LeRobot ${info.codebase_version}`].filter(Boolean).join(' · ');
