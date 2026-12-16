@@ -21,6 +21,8 @@ const DATASETS = [
     note: 'AgiBot G2 humanoid, real homes / shops / factories, one folder per task (community LeRobot v3.0 port of the official release); CC BY-NC-SA 4.0' },
   { id: 'bridge', title: 'BridgeData V2', short: 'Bridge', kind: 'merged', repo: 'nvidia/BridgeData2_LeRobot_v3',
     note: 'WidowX 250 arm in 24 toy-kitchen and tabletop scenes · up to 4 cameras · a language instruction per episode (NVIDIA LeRobot v3.0 port); CC BY 4.0' },
+  { id: 'bridge-train', title: 'BridgeData V2 · train (256 px)', short: 'Bridge 256', kind: 'merged', repo: 'ZibinDong/bridgedatav2_train',
+    note: 'BridgeData V2 train split from the TFDS release, one 256×256 camera per episode (LeRobot v3.0 port by ZibinDong)' },
 ];
 const DS = Object.fromEntries(DATASETS.map(d => [d.id, d]));
 
