@@ -97,7 +97,25 @@ async function cachePut(key, body, type) {
     await (await caches.open(CACHE)).put(ckey(key), new Response(body, { headers: { 'content-type': type, 'x-time': String(Date.now()) } }));
   } catch { /* cache unavailable */ }
 }
+// Precomputed answers for the same keys, built by tools/build_cache.py into cache/<dataset>.json.
+// Episode lists there are columns ({ cols, tasks, rows }); expanded here into the row objects loadEpisodes returns.
+const pre = new Map();
+const preLoaded = new Map();
+function loadPre(ds) {
+  if (!preLoaded.has(ds.id)) preLoaded.set(ds.id, fetch(`cache/${ds.id}.json`)
+    .then(r => r.ok ? r.json() : {})
+    .then(o => { for (const [k, v] of Object.entries(o)) if (k !== '_built') pre.set(k, v); return o._built; })
+    .catch(() => null));
+  return preLoaded.get(ds.id);
+}
+function preGet(key) {
+  const v = pre.get(key);
+  if (!v?.cols || !v.rows) return v;
+  return v.rows.map(r => Object.fromEntries(v.cols.map((c, i) => [c, c === 'task' ? v.tasks[r[i]] : r[i]])));
+}
 async function cachedJSON(key, maxAge, load) {
+  const p = preGet(key);
+  if (p !== undefined) return p;
   const hit = await cacheGet(key, maxAge);
   if (hit) return hit.json();
   const v = await load();
@@ -290,6 +308,13 @@ async function loadGroups(ds) {
       ? (await (await hf(`${HAPI}/collections/${ds.collection}`)).json()).items.filter(i => i.type === 'dataset').map(i => [i.id, !!i.gated])
       : (await pages(`${HAPI}/datasets?author=${encodeURIComponent(ds.author)}&limit=1000`)).map(d => [d.id, !!d.gated]));
     ds.groups = ids.map(([id, gated]) => ({ key: id, label: id.split('/').pop(), gated, root: root(id) }));
+  }
+  // Stats, robot types and task titles from the precomputed cache, so cards don't wait for one request each.
+  for (const g of ds.groups) {
+    const info = pre.get(`info:${g.root.key}`);
+    if (info) applyInfo(g, info);
+    const task = pre.get(`task:${g.root.key}`);
+    if (ds.taskTitles && typeof task === 'string') g.task = task.trim().replace(/\.$/, '');
   }
   return ds.groups;
 }
@@ -891,6 +916,8 @@ async function route() {
   $('overview').classList.toggle('hidden', !!key);
   $('task').classList.toggle('hidden', !key);
   if (!key) view = null;
+  await loadPre(ds);
+  if (state.ds !== ds) return;
   try {
     if (key) { await renderGroup(ds, key); scrollTo(0, 0); }
     else await renderOverview(ds);
