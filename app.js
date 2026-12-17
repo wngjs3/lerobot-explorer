@@ -3,8 +3,10 @@
 //   merged  — one LeRobot root, grouped by each episode's task string
 //   folders — one LeRobot root per task folder inside a repo
 //   repos   — one LeRobot root per Hugging Face repo (an org's datasets, or a collection)
+//   mcap    — raw MCAP clips (H.264 video topics), one group per skill folder, listed in a prebuilt index
 import { parquetMetadataAsync, parquetSchema, parquetReadObjects } from 'https://cdn.jsdelivr.net/npm/hyparquet@1.33.2/+esm';
 import { compressors } from 'https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.3/+esm';
+import { openClip, clipThumb, ClipPlayer } from './mcap.js?v=2';
 
 const DATASETS = [
   { id: 'droid', title: 'DROID', short: 'DROID', kind: 'merged', repo: 'lerobot/droid_1.0.1',
@@ -29,6 +31,8 @@ const DATASETS = [
   { id: 'egoverse', title: 'EgoVerse', short: 'EgoVerse', kind: 'repos', gated: true, link: 'https://huggingface.co/collections/Jay-Ye/unidata',
     ids: ['Jay-Ye/EgoVerse-Mecka-LeRobot-V3.0', 'Jay-Ye/EgoVerse-Scale-LeRobot-V3.0', 'Jay-Ye/EgoVerse-Aria-LeRobot-V3.0'],
     note: 'Egocentric video of people doing everyday manipulation, with head pose, gaze and 3D hand keypoints; one card per capture source (LeRobot v3.0 ports by Jay-Ye); gated; CC BY-SA 4.0' },
+  { id: 'realomni', title: 'RealOmni (GenDAS gripper)', short: 'RealOmni', kind: 'mcap', repo: 'genrobot2025/10Kh-RealOmin-OpenData', index: 'realomni.json', gated: true,
+    note: 'Bimanual handheld-gripper demonstrations in thousands of real homes, fisheye + wrist cameras; raw MCAP clips played in the browser, one card per skill; gated; CC BY-SA 4.0' },
 ];
 const DS = Object.fromEntries(DATASETS.map(d => [d.id, d]));
 
@@ -296,6 +300,15 @@ async function loadGroups(ds) {
     ds.groups = [...by.values()].map(g => ({ ...g, episodes: g.eps.length, hours: g.frames / info.fps / 3600, info }));
     ds.all = { key: '*', label: 'All episodes', root: r, eps, episodes: eps.length, frames: eps.reduce((a, e) => a + e.length, 0), info };
     ds.all.hours = ds.all.frames / info.fps / 3600;
+  } else if (ds.kind === 'mcap') {
+    // [skill path, first clip of the first batch, [[batch folder, clips, bytes], ...]]
+    const idx = await (await fetch(ds.index)).json();
+    ds.groups = idx.skills.map(([key, first, batches]) => {
+      const parts = key.split('/');
+      const clips = batches.reduce((a, b) => a + b[1], 0), gb = batches.reduce((a, b) => a + b[2], 0) / 1e9;
+      return { key, label: parts.pop(), sub: parts.filter(x => x !== 'domestic_services').map(x => label(x.replace(/[[\]]/g, ''))).join(' · '),
+        gated: ds.gated, batches, first: `${key}/${batches[0][0]}/${first}`, episodes: clips, gb, hours: gb, root: root(ds.repo, key + '/') };
+    });
   } else if (ds.kind === 'folders') {
     // nested: a task folder without meta/ holds several LeRobot roots one level down (cached, it costs a listing per folder)
     const list = async () => {
@@ -371,6 +384,49 @@ async function grabFrame(url, t) {
   } finally { v.removeAttribute('src'); v.load(); }
 }
 
+// MCAP clips: byte ranges of the signed file, and a cover frame decoded with WebCodecs (cached as JPEG).
+// For playback, reads go through 4 MB blocks fetched two ahead, so chunk-by-chunk reading doesn't wait on each request.
+const BLOCK = 4 << 20;
+async function mcapReadable(url, ahead = false) {
+  const s = await sign(url);
+  const blocks = new Map();
+  const block = i => {
+    if (!blocks.has(i)) {
+      const a = i * BLOCK, b = Math.min(s.size, a + BLOCK) - 1;
+      const p = range(s, a, b).then(x => new Uint8Array(x));
+      p.catch(() => blocks.delete(i));
+      blocks.set(i, p);
+    }
+    return blocks.get(i);
+  };
+  const read = async (off, len) => {
+    off = Number(off); len = Number(len);
+    if (!len) return new Uint8Array(0);
+    if (!ahead || off > s.size - (1 << 20)) return new Uint8Array(await range(s, off, off + len - 1)); // index at the end: read as is
+    const first = Math.floor(off / BLOCK), last = Math.floor((off + len - 1) / BLOCK);
+    for (let i = last + 1; i <= last + 2 && i * BLOCK < s.size; i++) block(i);
+    for (const k of blocks.keys()) if (k < first - 1) blocks.delete(k);
+    if (first === last) { const b = await block(first); return b.subarray(off - first * BLOCK, off - first * BLOCK + len); }
+    const out = new Uint8Array(len);
+    for (let i = first; i <= last; i++) {
+      const b = await block(i), a = Math.max(off, i * BLOCK), z = Math.min(off + len, i * BLOCK + b.length);
+      out.set(b.subarray(a - i * BLOCK, z - i * BLOCK), a - off);
+    }
+    return out;
+  };
+  return { size: async () => BigInt(s.size), read };
+}
+async function mcapThumb(url) {
+  const key = `thumb:${url}`;
+  if (thumbs.has(key)) return thumbs.get(key);
+  const hit = await cacheGet(key);
+  const blob = hit ? await hit.blob() : await clipThumb(await openClip(await mcapReadable(url)));
+  if (!hit) await cachePut(key, blob, 'image/jpeg');
+  const u = URL.createObjectURL(blob);
+  thumbs.set(key, u);
+  return u;
+}
+
 // One queue for everything a card needs from the network (stats, then the cover), visible cards first.
 const PARALLEL = 4;
 const pending = new Set();
@@ -391,7 +447,7 @@ function pump() {
         let ref = await el._load();
         if (!ref) return;
         let url;
-        try { url = await grabFrame(ref.url, ref.t); }
+        try { url = ref.grab ? await ref.grab() : await grabFrame(ref.url, ref.t); }
         catch (e) { if (!ref.fallback || !(ref = await ref.fallback())) throw e; url = await grabFrame(ref.url, ref.t); }
         if (!el.isConnected) return;
         el.querySelector('img').src = url;
@@ -441,6 +497,12 @@ let statsTimer = null;
 const scheduleStats = ds => { if (!statsTimer) statsTimer = setTimeout(() => { statsTimer = null; if (state.ds === ds && route.view === 'overview') drawStats(ds); }, 300); };
 
 function drawStats(ds) {
+  if (ds.kind === 'mcap') {
+    const clips = ds.groups.reduce((a, g) => a + g.episodes, 0), gb = ds.groups.reduce((a, g) => a + g.gb, 0);
+    $('stats').innerHTML = [['skills', fmt(ds.groups.length)], ['clips', fmt(clips)], ['TB', (gb / 1e3).toFixed(1)], ['MB / clip', fmt(gb * 1e3 / clips)], ['format', 'MCAP']]
+      .map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('');
+    return;
+  }
   const known = ds.groups.filter(g => g.episodes != null);
   const eps = known.reduce((a, g) => a + g.episodes, 0), frames = known.reduce((a, g) => a + (g.frames || 0), 0);
   const hours = known.reduce((a, g) => a + (g.hours || 0), 0);
@@ -457,6 +519,7 @@ function drawStats(ds) {
 
 const robotOf = g => g.robot || (g.info ? 'unknown' : null);
 const coverOf = (ds, g) => async () => {
+  if (ds.kind === 'mcap') return { grab: () => mcapThumb(fileUrl(root(ds.repo), g.first)) };
   if (ds.kind === 'merged') {
     const ref = videoRef(g.root, g.info, g.eps[0], cameras(g.info)[0]);
     return { url: ref.url, t: ref.from + Math.min(1, (ref.to - ref.from) / 2) };
@@ -475,7 +538,7 @@ const coverOf = (ds, g) => async () => {
 
 // Robots mode needs every group's info.json (one small read each, cached for a week).
 async function loadAllInfo(ds) {
-  if (ds.infoLoading || ds.kind === 'merged') return;
+  if (ds.infoLoading || ds.kind === 'merged' || ds.kind === 'mcap') return;
   ds.infoLoading = true;
   for (const g of ds.groups) if (g.gated && !token && !g.info) g.failed = true; // no point asking without a token
   const todo = ds.groups.filter(g => !g.info && !g.failed);
@@ -509,10 +572,12 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
   box.className = table ? 'table' : 'grid';
   box.innerHTML = '';
   const maxH = Math.max(1e-9, ...items.map(g => g.hours || 0));
-  const nums = g => g.episodes == null ? ['…', '…', '…'] : [fmt(g.episodes), (g.hours || 0).toFixed(1), g.episodes ? ((g.hours || 0) * 3600 / g.episodes).toFixed(0) : '–'];
+  const mc = ds.kind === 'mcap';
+  const nums = g => g.episodes == null ? ['…', '…', '…'] : mc ? [fmt(g.episodes), g.gb.toFixed(0), fmt(g.gb * 1e3 / g.episodes)]
+    : [fmt(g.episodes), (g.hours || 0).toFixed(1), g.episodes ? ((g.hours || 0) * 3600 / g.episodes).toFixed(0) : '–'];
   let tbody;
   if (table) {
-    const cols = [['', null], [state.mode === 'robot' ? 'robot' : 'task', 'name'], ['datasets', null], ['episodes', 'episodes'], ['hours', 'hours'], ['sec / ep', 'avg']]
+    const cols = [['', null], [state.mode === 'robot' ? 'robot' : mc ? 'skill' : 'task', 'name'], ['datasets', null], [mc ? 'clips' : 'episodes', 'episodes'], [mc ? 'GB' : 'hours', 'hours'], [mc ? 'MB / clip' : 'sec / ep', 'avg']]
       .filter(([l]) => l !== 'datasets' || state.mode === 'robot');
     box.innerHTML = `<table><thead><tr>${cols.map(([l, k]) => `<th${k ? ` data-sort="${k}" class="${state.sort === k ? 'on' : ''}"` : ''}>${l}</th>`).join('')}</tr></thead><tbody></tbody></table>`;
     box.querySelectorAll('th[data-sort]').forEach(h => h.onclick = () => { $('sort').value = h.dataset.sort; $('sort').onchange(); });
@@ -541,7 +606,7 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
         if (g.task) el.querySelector('.t').textContent = g.task;
         el.querySelector('.sub').textContent = g.robotKey ? `${fmt(g.groups.length)} datasets` : [g.sub, g.robot].filter(Boolean).join(' · ');
         const [e, h, a] = nums(g);
-        el.querySelector('.nums').innerHTML = g.episodes == null ? '…' : `<b>${e}</b> ep · <b>${h}</b> h · ${a} s/ep`;
+        el.querySelector('.nums').innerHTML = g.episodes == null ? '…' : mc ? `<b>${e}</b> clips · <b>${h}</b> GB` : `<b>${e}</b> ep · <b>${h}</b> h · ${a} s/ep`;
         el.querySelector('.bar').style.setProperty('--w', g.hours ? (100 * g.hours / maxH).toFixed(1) + '%' : '0');
       };
       box.appendChild(el);
@@ -554,7 +619,7 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
 
 function drawOverview(ds) {
   drawStats(ds);
-  const canRobots = ds.kind !== 'merged';
+  const canRobots = ds.kind !== 'merged' && ds.kind !== 'mcap';
   $('modes').classList.toggle('hidden', !canRobots);
   if (!canRobots) state.mode = 'dataset';
   $('modes').querySelectorAll('a').forEach(a => a.classList.toggle('on', a.dataset.mode === state.mode));
@@ -602,6 +667,7 @@ async function renderGroup(ds, key) {
   $('task-meta').textContent = '';
   $('episodes').innerHTML = '';
   $('len-hist').innerHTML = '';
+  if (ds.kind === 'mcap') return renderClips(ds, key);
   const v = view = { ds, key, items: [], list: [], shown: 0, bin: null, facet: {} };
   msg('Loading episode index…');
   let r, eps;
@@ -628,6 +694,33 @@ async function renderGroup(ds, key) {
   msg('');
   drawEpFacets(v);
   drawLengths(v);
+  resetGrid();
+}
+
+// A skill of an MCAP dataset: its clips are split over numbered batch folders, one listing each (picked with chips).
+async function renderClips(ds, key, batch) {
+  const v = view = { ds, key, items: [], list: [], shown: 0, bin: null, facet: {} };
+  $('episodes').innerHTML = '';
+  await loadGroups(ds);
+  const g = ds.groups.find(x => x.key === key);
+  if (!g) return msg('Unknown skill');
+  if (view !== v) return;
+  const b = batch ?? g.batches[0][0];
+  const r = root(ds.repo, `${key}/${b}/`);
+  $('task-title').textContent = label(g.label);
+  $('task-hf').href = treeUrl(r);
+  $('task-meta').textContent = [`${fmt(g.episodes)} clips`, `${g.batches.length} batch folder${g.batches.length > 1 ? 's' : ''}`, `${g.gb.toFixed(0)} GB`, 'MCAP · H.264', g.sub].filter(Boolean).join(' · ');
+  const chips = $('ep-facets');
+  chips.classList.toggle('hidden', g.batches.length < 2);
+  chips.innerHTML = g.batches.length < 2 ? '' : `<div class="facet"><b>batch</b>${g.batches.map(([n, c]) =>
+    `<button data-b="${esc(n)}" class="${n === b ? 'on' : ''}">${esc(n)} <small>${fmt(c)}</small></button>`).join('')}</div>`;
+  chips.querySelectorAll('button').forEach(btn => btn.onclick = () => renderClips(ds, key, btn.dataset.b));
+  msg('Listing clips…');
+  const files = (await tree(ds.repo, `${key}/${b}`, false)).filter(f => !f.dir && f.path.endsWith('.mcap')).map(f => f.path);
+  if (view !== v) return;
+  const items = files.map((path, k) => ({ episode_index: k + 1, length: 0, path, task: path.split('/').pop().replace(/\.mcap$/, '') }));
+  Object.assign(v, { mcap: true, root: r, info: { fps: 30 }, items });
+  msg('');
   resetGrid();
 }
 
@@ -678,6 +771,20 @@ function renderMore() {
   if (!v?.info) return;
   const next = v.list.slice(v.shown, v.shown + 60);
   const cam = cameras(v.info)[0];
+  if (v.mcap) {
+    next.forEach((ep, k) => {
+      const el = document.createElement('button');
+      el.className = 'ep';
+      el.title = ep.task;
+      el.innerHTML = `<div class="cover"><img alt=""></div><code>${ep.episode_index} · ${esc(ep.task.length > 14 ? ep.task.slice(0, 10) + '…' : ep.task)}</code>`;
+      const index = v.shown + k;
+      el.onclick = () => openMcap(v.list, index);
+      $('episodes').appendChild(el);
+      lazy(el.querySelector('.cover'), async () => ({ grab: () => mcapThumb(fileUrl(root(v.ds.repo), ep.path)) }));
+    });
+    v.shown += next.length;
+    return;
+  }
   const showTask = v.ds.kind === 'merged' && v.key === '*' || new Set(v.items.slice(0, 50).map(e => e.task)).size > 1;
   next.forEach((ep, k) => {
     const el = document.createElement('button');
@@ -708,6 +815,7 @@ function closePlayer() {
   if (!s) return;
   s.closed = true;
   cancelAnimationFrame(s.raf);
+  s.player?.close();
   for (const c of s.cams) { c.video.pause(); c.video.removeAttribute('src'); c.video.load(); }
 }
 
@@ -717,6 +825,7 @@ async function openEpisode(list, i) {
   closePlayer();
   const info = v.info;
   const s = session = { closed: false, cams: [], dur: ep.length / info.fps, t: 0, playing: false, subtasks: [], state: [] };
+  document.querySelector('.pv-charts').classList.remove('hidden');
   $('pv-title').textContent = $('task-title').textContent;
   $('pv-instr').textContent = ep.task;
   $('pv-id').textContent = `episode ${ep.episode_index} · ${i + 1} / ${list.length} · ${s.dur.toFixed(1)} s`;
@@ -754,6 +863,65 @@ async function openEpisode(list, i) {
   $('pv-status').textContent = bad && results.every(r => r.status === 'rejected') ? bad.reason.message : '';
   play(s, true);
   s.raf = requestAnimationFrame(() => tick(s));
+}
+
+// An MCAP clip: every video topic decoded onto a canvas, on a clock that waits while frames are still loading.
+async function openMcap(list, i) {
+  const v = view, ep = list[i];
+  if (!v || !ep) return;
+  closePlayer();
+  const s = session = { closed: false, cams: [], dur: 0, t: 0, playing: false, subtasks: [], state: [] };
+  $('pv-title').textContent = $('task-title').textContent;
+  $('pv-instr').textContent = '';
+  $('pv-id').textContent = `clip ${ep.task} · ${i + 1} / ${list.length}`;
+  $('pv-subtask').textContent = '';
+  $('pv-subtasks').innerHTML = '';
+  $('pv-status').textContent = 'Reading clip index…';
+  $('pv-cams').innerHTML = '';
+  $('pv-prev').disabled = i === 0; $('pv-prev').onclick = () => openMcap(list, i - 1);
+  $('pv-next').disabled = i === list.length - 1; $('pv-next').onclick = () => openMcap(list, i + 1);
+  document.querySelector('.pv-charts').classList.add('hidden');
+  if (!$('player').open) $('player').showModal();
+  try {
+    const clip = await openClip(await mcapReadable(fileUrl(root(v.ds.repo), ep.path), true));
+    if (s.closed) return;
+    s.dur = clip.dur;
+    $('pv-id').textContent += ` · ${s.dur.toFixed(1)} s`;
+    const n = clip.cams.length;
+    $('pv-cams').style.setProperty('--cols', n <= 3 ? n : n === 4 ? 2 : 3);
+    const canvases = clip.cams.map(topic => {
+      const fig = document.createElement('figure');
+      const name = topic.replace(/^\/|\/(sensor|compressed)\b/g, '').replace(/^label\/depth_m\//, 'depth · ').replace(/\//g, ' · ');
+      fig.innerHTML = `<canvas></canvas><figcaption>${esc(name)}</figcaption>`;
+      $('pv-cams').appendChild(fig);
+      return fig.querySelector('canvas');
+    });
+    s.player = new ClipPlayer(clip, canvases, e => { s.err = e.message; });
+    setupControls(s);
+    s.player.seek(0);
+    s.playing = true;
+    s.raf = requestAnimationFrame(() => mcapTick(s));
+  } catch (e) {
+    if (!s.closed) $('pv-status').textContent = e instanceof GatedError ? (token ? '🔒 no access to this repo yet' : '🔒 gated: add a Hugging Face token') : e.message;
+  }
+}
+function mcapTick(s) {
+  if (s.closed) return;
+  const now = performance.now(), dt = Math.min(0.5, (now - (s.last || now)) / 1000);
+  s.last = now;
+  const p = s.player;
+  if (s.seekTo != null && now - (s.seekAt || 0) > 120) { p.seek(s.seekTo); s.seekTo = null; s.seekAt = now; }
+  const waiting = s.playing && s.seekTo == null && p.ahead(s.t) <= 0 && !p.done;
+  if (s.playing && !s.scrubbing && !waiting) {
+    s.t = Math.min(s.dur, s.t + dt * s.speed);
+    if (s.t >= s.dur) play(s, false);
+  }
+  p.draw(s.t);
+  $('pv-status').textContent = s.err || (waiting ? 'loading…' : '');
+  $('pv-play').textContent = s.playing ? '❚❚' : '▶';
+  if (!s.scrubbing) $('pv-seek').value = String(s.t);
+  $('pv-time').textContent = fmtTime(s.t);
+  s.raf = requestAnimationFrame(() => mcapTick(s));
 }
 
 // Joint state + optional per-frame subtask labels from the episode's data parquet.
@@ -819,6 +987,7 @@ function play(s, on) {
 function seek(s, t) {
   s.t = Math.max(0, Math.min(t, s.dur));
   for (const c of s.cams) if (c.video.readyState) c.video.currentTime = c.from + s.t;
+  if (s.player) s.seekTo = s.t;
   s.dirty = true;
 }
 function tick(s) {

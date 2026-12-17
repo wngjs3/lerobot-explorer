@@ -109,7 +109,7 @@ main { padding: 16px; max-width: 1600px; margin: 0 auto; }
 #pv-status { color: var(--muted); font-size: 12px; margin-right: 4px; }
 #pv-cams { display: grid; grid-template-columns: repeat(var(--cols, 3), 1fr); gap: 6px; }
 #pv-cams figure { position: relative; margin: 0; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; overflow: hidden; }
-#pv-cams video { width: 100%; height: 100%; object-fit: contain; display: block; }
+#pv-cams video, #pv-cams canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 #pv-cams figcaption { position: absolute; left: 6px; top: 5px; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; }
 #pv-cams figure[data-err]::after { content: attr(data-err); position: absolute; inset: 0; display: grid; place-items: center; color: #bbb; font-size: 12px; }
 .pv-bar { display: flex; align-items: center; gap: 10px; margin: 10px 0 8px; font-variant-numeric: tabular-nums; }
