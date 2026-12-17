@@ -4,6 +4,7 @@
 //   folders — one LeRobot root per task folder inside a repo
 //   repos   — one LeRobot root per Hugging Face repo (an org's datasets, or a collection)
 //   mcap    — raw MCAP clips (H.264 video topics), one group per skill folder, listed in a prebuilt index
+//   shards  — one group per delivery batch, each a few LeRobot roots (shards) picked on the group page; prebuilt index
 import { parquetMetadataAsync, parquetSchema, parquetReadObjects } from 'https://cdn.jsdelivr.net/npm/hyparquet@1.33.2/+esm';
 import { compressors } from 'https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.3/+esm';
 import { openClip, clipThumb, ClipPlayer } from './mcap.js?v=2';
@@ -33,6 +34,9 @@ const DATASETS = [
     note: 'Egocentric video of people doing everyday manipulation, with head pose, gaze and 3D hand keypoints; one card per capture source (LeRobot v3.0 ports by Jay-Ye); gated; CC BY-SA 4.0' },
   { id: 'realomni', title: 'RealOmni (GenDAS gripper)', short: 'RealOmni', kind: 'mcap', repo: 'genrobot2025/10Kh-RealOmin-OpenData', index: 'realomni.json', gated: true,
     note: 'Bimanual handheld-gripper demonstrations in thousands of real homes, fisheye + wrist cameras; raw MCAP clips played in the browser, one card per skill; gated; CC BY-SA 4.0' },
+  { id: 'human1m', title: 'PhysicalAI Human-1M · 100K h', short: 'Human-1M', kind: 'shards', repo: 'buckets/nvidia/human-1m-100k-oss', index: 'human1m.json',
+    link: 'https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K',
+    note: 'NVIDIA egocentric human demonstrations of real work: stereo head camera + wrist cameras, hand and head tracking, a task per episode; one card per delivery batch (LeRobot v3.0 shards in a Hugging Face bucket); CC BY 4.0' },
 ];
 const DS = Object.fromEntries(DATASETS.map(d => [d.id, d]));
 
@@ -141,8 +145,12 @@ async function pages(url) {
   }
   return out;
 }
+// A repo is a dataset id, or 'buckets/<owner>/<name>' for a Hugging Face storage bucket (no revisions, recursive listing by default).
+const isBucket = repo => repo.startsWith('buckets/');
+const resolveUrl = (repo, path) => isBucket(repo) ? `https://huggingface.co/${repo}/resolve/${enc(path)}` : `${HFD}/${repo}/resolve/main/${enc(path)}`;
 const tree = (repo, path, recursive = true) => cachedJSON(`tree:${repo}:${path}:${recursive}`, WEEK, async () =>
-  (await pages(`${HAPI}/datasets/${repo}/tree/main/${enc(path)}?limit=1000${recursive ? '&recursive=true' : ''}`)).map(it => ({ path: it.path, dir: it.type === 'directory' })));
+  (await pages(isBucket(repo) ? `${HAPI}/${repo}/tree/${enc(path)}?limit=1000&recursive=${recursive}` : `${HAPI}/datasets/${repo}/tree/main/${enc(path)}?limit=1000${recursive ? '&recursive=true' : ''}`))
+    .map(it => ({ path: it.path, dir: it.type === 'directory' })));
 
 const signed = new Map();
 async function sign(url, force = false) {
@@ -161,12 +169,12 @@ async function range(s, a, b) {
   const buf = await r.arrayBuffer();
   return r.status === 200 ? buf.slice(a, b + 1) : buf;
 }
-async function readParquet(url, pick) {
+async function readParquet(url, pick, rows = {}) {
   const s = await sign(url);
   const file = { byteLength: s.size, slice: (a, b) => range(s, a, (b ?? s.size) - 1) };
   const metadata = await parquetMetadataAsync(file);
   const names = parquetSchema(metadata).children.map(c => c.element.name);
-  return parquetReadObjects({ file, metadata, columns: names.filter(pick), compressors });
+  return parquetReadObjects({ file, metadata, columns: names.filter(pick), compressors, ...rows });
 }
 // "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
 const fill = (tpl, vars) => tpl.replace(/\{(\w+)(?::0?(\d+)d)?\}/g, (_, k, w) => w ? String(vars[k]).padStart(+w, '0') : vars[k]);
@@ -178,8 +186,8 @@ function root(repo, prefix = '') {
   if (!roots.has(key)) roots.set(key, { repo, prefix, key });
   return roots.get(key);
 }
-const fileUrl = (r, path) => `${HFD}/${r.repo}/resolve/main/${enc(r.prefix + path)}`;
-const treeUrl = r => `${HFD}/${r.repo}/tree/main/${enc(r.prefix.replace(/\/$/, ''))}`;
+const fileUrl = (r, path) => resolveUrl(r.repo, r.prefix + path);
+const treeUrl = r => isBucket(r.repo) ? `https://huggingface.co/${r.repo}/tree/${enc(r.prefix.replace(/\/$/, ''))}` : `${HFD}/${r.repo}/tree/main/${enc(r.prefix.replace(/\/$/, ''))}`;
 const isV3 = info => /^v3/.test(info.codebase_version || '');
 
 function loadInfo(r) {
@@ -200,8 +208,8 @@ function loadEpisodes(r) {
     if (isV3(info)) {
       const files = (await tree(r.repo, r.prefix + 'meta/episodes')).filter(f => !f.dir && f.path.endsWith('.parquet')).map(f => f.path).sort();
       for (const path of files) {
-        const url = `${HFD}/${r.repo}/resolve/main/${enc(path)}`;
-        for (const x of await readParquet(url, n => ['episode_index', 'length', 'tasks'].includes(n) || /^(data|videos)\//.test(n))) {
+        const url = resolveUrl(r.repo, path);
+        for (const x of await readParquet(url, n => ['episode_index', 'length', 'tasks', 'dataset_from_index', 'dataset_to_index'].includes(n) || /^(data|videos)\//.test(n))) {
           const o = { task: String((Array.isArray(x.tasks) ? x.tasks[0] : x.tasks) ?? '') };
           for (const [k, v] of Object.entries(x)) if (k !== 'tasks') o[k] = num(v);
           rows.push(o);
@@ -308,6 +316,16 @@ async function loadGroups(ds) {
       const clips = batches.reduce((a, b) => a + b[1], 0), gb = batches.reduce((a, b) => a + b[2], 0) / 1e9;
       return { key, label: parts.pop(), sub: parts.filter(x => x !== 'domestic_services').map(x => label(x.replace(/[[\]]/g, ''))).join(' · '),
         gated: ds.gated, batches, first: `${key}/${batches[0][0]}/${first}`, episodes: clips, gb, hours: gb, root: root(ds.repo, key + '/') };
+    });
+  } else if (ds.kind === 'shards') {
+    // [vendor, batch, date yyyymmdd, hours, shard count (shard_00…) or shard names]
+    const idx = await (await fetch(ds.index)).json();
+    const vendors = [...new Set(idx.batches.map(b => b[0]))].sort();
+    ds.groups = idx.batches.map(([vendor, batch, date, hours, sh]) => {
+      const shards = Array.isArray(sh) ? sh : Array.from({ length: sh }, (_, i) => `shard_${String(i).padStart(2, '0')}`);
+      const key = `${vendor}/${batch}`;
+      return { key, label: `${String(date || '').replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3')} · ${batch.slice(6, 14)}`, hours, shards,
+        sub: `vendor ${vendors.indexOf(vendor) + 1} · ${shards.length} shard${shards.length > 1 ? 's' : ''}`, root: root(ds.repo, `${idx.prefix}${key}/v0/${shards[0]}/`) };
     });
   } else if (ds.kind === 'folders') {
     // nested: a task folder without meta/ holds several LeRobot roots one level down (cached, it costs a listing per folder)
@@ -481,7 +499,7 @@ function setSortOptions(map, labels, value) {
 async function renderOverview(ds) {
   $('ds-title').textContent = ds.title;
   $('ds-note').textContent = ds.note;
-  $('ds-hf').href = ds.repo ? `${HFD}/${ds.repo}` : ds.link ? ds.link : ds.collection ? `https://huggingface.co/collections/${ds.collection}` : `https://huggingface.co/${ds.author}`;
+  $('ds-hf').href = ds.link ? ds.link : ds.repo ? `${HFD}/${ds.repo}` : ds.collection ? `https://huggingface.co/collections/${ds.collection}` : `https://huggingface.co/${ds.author}`;
   setSortOptions(SORTS, SORT_LABELS, state.sort);
   $('tasks').innerHTML = '';
   $('stats').innerHTML = '';
@@ -497,6 +515,12 @@ let statsTimer = null;
 const scheduleStats = ds => { if (!statsTimer) statsTimer = setTimeout(() => { statsTimer = null; if (state.ds === ds && route.view === 'overview') drawStats(ds); }, 300); };
 
 function drawStats(ds) {
+  if (ds.kind === 'shards') {
+    const hours = ds.groups.reduce((a, g) => a + (g.hours || 0), 0), shards = ds.groups.reduce((a, g) => a + g.shards.length, 0);
+    $('stats').innerHTML = [['batches', fmt(ds.groups.length)], ['shards', fmt(shards)], ['hours', fmt(hours)], ['vendors', fmt(new Set(ds.groups.map(g => g.key.split('/')[0])).size)]]
+      .map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('');
+    return;
+  }
   if (ds.kind === 'mcap') {
     const clips = ds.groups.reduce((a, g) => a + g.episodes, 0), gb = ds.groups.reduce((a, g) => a + g.gb, 0);
     $('stats').innerHTML = [['skills', fmt(ds.groups.length)], ['clips', fmt(clips)], ['TB', (gb / 1e3).toFixed(1)], ['MB / clip', fmt(gb * 1e3 / clips)], ['format', 'MCAP']]
@@ -520,6 +544,11 @@ function drawStats(ds) {
 const robotOf = g => g.robot || (g.info ? 'unknown' : null);
 const coverOf = (ds, g) => async () => {
   if (ds.kind === 'mcap') return { grab: () => mcapThumb(fileUrl(root(ds.repo), g.first)) };
+  if (ds.kind === 'shards') { // video files aren't numbered from 000: take the first episode's
+    const [info, eps] = await Promise.all([loadInfo(g.root), loadEpisodes(g.root)]);
+    const v = eps[0] && videoRef(g.root, info, eps[0], cameras(info)[0]);
+    return v && { url: v.url, t: v.from + Math.min(1, (v.to - v.from) / 2) };
+  }
   if (ds.kind === 'merged') {
     const ref = videoRef(g.root, g.info, g.eps[0], cameras(g.info)[0]);
     return { url: ref.url, t: ref.from + Math.min(1, (ref.to - ref.from) / 2) };
@@ -538,7 +567,7 @@ const coverOf = (ds, g) => async () => {
 
 // Robots mode needs every group's info.json (one small read each, cached for a week).
 async function loadAllInfo(ds) {
-  if (ds.infoLoading || ds.kind === 'merged' || ds.kind === 'mcap') return;
+  if (ds.infoLoading || ds.kind === 'merged' || ds.kind === 'mcap' || ds.kind === 'shards') return;
   ds.infoLoading = true;
   for (const g of ds.groups) if (g.gated && !token && !g.info) g.failed = true; // no point asking without a token
   const todo = ds.groups.filter(g => !g.info && !g.failed);
@@ -573,18 +602,18 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
   box.innerHTML = '';
   const maxH = Math.max(1e-9, ...items.map(g => g.hours || 0));
   const mc = ds.kind === 'mcap';
-  const nums = g => g.episodes == null ? ['…', '…', '…'] : mc ? [fmt(g.episodes), g.gb.toFixed(0), fmt(g.gb * 1e3 / g.episodes)]
+  const nums = g => ds.kind === 'shards' && !g.robotKey ? ['–', fmt(g.hours), '–'] : g.episodes == null ? ['…', '…', '…'] : mc ? [fmt(g.episodes), g.gb.toFixed(0), fmt(g.gb * 1e3 / g.episodes)]
     : [fmt(g.episodes), (g.hours || 0).toFixed(1), g.episodes ? ((g.hours || 0) * 3600 / g.episodes).toFixed(0) : '–'];
   let tbody;
   if (table) {
-    const cols = [['', null], [state.mode === 'robot' ? 'robot' : mc ? 'skill' : 'task', 'name'], ['datasets', null], [mc ? 'clips' : 'episodes', 'episodes'], [mc ? 'GB' : 'hours', 'hours'], [mc ? 'MB / clip' : 'sec / ep', 'avg']]
+    const cols = [['', null], [state.mode === 'robot' ? 'robot' : mc ? 'skill' : ds.kind === 'shards' ? 'batch' : 'task', 'name'], ['datasets', null], [mc ? 'clips' : 'episodes', 'episodes'], [mc ? 'GB' : 'hours', 'hours'], [mc ? 'MB / clip' : 'sec / ep', 'avg']]
       .filter(([l]) => l !== 'datasets' || state.mode === 'robot');
     box.innerHTML = `<table><thead><tr>${cols.map(([l, k]) => `<th${k ? ` data-sort="${k}" class="${state.sort === k ? 'on' : ''}"` : ''}>${l}</th>`).join('')}</tr></thead><tbody></tbody></table>`;
     box.querySelectorAll('th[data-sort]').forEach(h => h.onclick = () => { $('sort').value = h.dataset.sort; $('sort').onchange(); });
     tbody = box.querySelector('tbody');
   }
   items.forEach((g, i) => {
-    const title = ds.kind === 'merged' || g.robotKey ? g.label : label(g.label);
+    const title = ds.kind === 'merged' || ds.kind === 'shards' || g.robotKey ? g.label : label(g.label);
     let el, paint;
     if (table) {
       el = document.createElement('tr');
@@ -606,7 +635,7 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
         if (g.task) el.querySelector('.t').textContent = g.task;
         el.querySelector('.sub').textContent = g.robotKey ? `${fmt(g.groups.length)} datasets` : [g.sub, g.robot].filter(Boolean).join(' · ');
         const [e, h, a] = nums(g);
-        el.querySelector('.nums').innerHTML = g.episodes == null ? '…' : mc ? `<b>${e}</b> clips · <b>${h}</b> GB` : `<b>${e}</b> ep · <b>${h}</b> h · ${a} s/ep`;
+        el.querySelector('.nums').innerHTML = ds.kind === 'shards' ? `<b>${fmt(g.hours)}</b> h · ${g.shards.length} shards` : g.episodes == null ? '…' : mc ? `<b>${e}</b> clips · <b>${h}</b> GB` : `<b>${e}</b> ep · <b>${h}</b> h · ${a} s/ep`;
         el.querySelector('.bar').style.setProperty('--w', g.hours ? (100 * g.hours / maxH).toFixed(1) + '%' : '0');
       };
       box.appendChild(el);
@@ -619,7 +648,7 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
 
 function drawOverview(ds) {
   drawStats(ds);
-  const canRobots = ds.kind !== 'merged' && ds.kind !== 'mcap';
+  const canRobots = ds.kind === 'folders' || ds.kind === 'repos';
   $('modes').classList.toggle('hidden', !canRobots);
   if (!canRobots) state.mode = 'dataset';
   $('modes').querySelectorAll('a').forEach(a => a.classList.toggle('on', a.dataset.mode === state.mode));
@@ -658,7 +687,7 @@ function drawOverview(ds) {
 
 // ---------- group page: episodes ----------
 let view = null;
-async function renderGroup(ds, key) {
+async function renderGroup(ds, key, shard) {
   setSortOptions(EP_SORTS, EP_SORT_LABELS, state.epSort);
   $('back').href = `#/${ds.id}`;
   $('task-title').textContent = key === '*' ? `${ds.title} · all episodes` : ds.kind === 'merged' ? (ds.groups?.find(x => x.key === key)?.label || key) : label(key.split('/').pop());
@@ -667,6 +696,7 @@ async function renderGroup(ds, key) {
   $('task-meta').textContent = '';
   $('episodes').innerHTML = '';
   $('len-hist').innerHTML = '';
+  $('pick').classList.add('hidden');
   if (ds.kind === 'mcap') return renderClips(ds, key);
   const v = view = { ds, key, items: [], list: [], shown: 0, bin: null, facet: {} };
   msg('Loading episode index…');
@@ -677,6 +707,18 @@ async function renderGroup(ds, key) {
     if (!g) return msg('Unknown task');
     r = g.root; eps = g.eps;
     $('task-title').textContent = key === '*' ? `${ds.title} · all episodes` : g.label;
+  } else if (ds.kind === 'shards') {
+    await loadGroups(ds);
+    const g = ds.groups.find(x => x.key === key);
+    if (!g) return msg('Unknown batch');
+    const sh = g.shards.includes(shard) ? shard : g.shards[0];
+    r = root(ds.repo, g.root.prefix.replace(/[^/]+\/$/, sh + '/'));
+    $('task-title').textContent = g.label;
+    const pick = $('pick');
+    pick.classList.toggle('hidden', g.shards.length < 2);
+    pick.innerHTML = `<div class="facet"><b>shard</b>${g.shards.map(n => `<button data-s="${esc(n)}" class="${n === sh ? 'on' : ''}">${esc(n.replace('shard_', ''))}</button>`).join('')}</div>`;
+    pick.querySelectorAll('button').forEach(b => b.onclick = () => renderGroup(ds, key, b.dataset.s));
+    eps = await loadEpisodes(r);
   } else {
     r = ds.kind === 'folders' ? root(ds.repo, key + '/') : root(key);
     eps = await loadEpisodes(r);
@@ -846,7 +888,7 @@ async function openEpisode(list, i) {
     return { cam, fig, video: fig.querySelector('video'), ...videoRef(v.root, info, ep, cam) };
   });
   setupControls(s);
-  loadFrames(s, v.root, info, ep);
+  loadFrames(s, v.root, info, ep, v.items);
   const results = await Promise.allSettled(s.cams.map(async c => {
     const sg = await sign(c.url);
     if (s.closed) return;
@@ -925,11 +967,42 @@ function mcapTick(s) {
 }
 
 // Joint state + optional per-frame subtask labels from the episode's data parquet.
-async function loadFrames(s, r, info, ep) {
+// index -> text from meta/<name>.parquet (or meta/chunk_000/<name>.parquet), e.g. tasks or subtasks, for roots whose
+// episode index carries no task strings: the frames then hold task_index / subtask_index.
+function lookup(r, name) {
+  r.lookups ??= {};
+  return r.lookups[name] ??= (async () => {
+    for (const path of [`meta/${name}.parquet`, `meta/chunk_000/${name}.parquet`]) {
+      let rows;
+      try { rows = await readParquet(fileUrl(r, path), () => true); } catch { continue; }
+      const cols = Object.keys(rows[0] || {}), key = cols.find(c => c.endsWith('_index')), text = cols.find(c => typeof rows[0][c] === 'string');
+      if (key && text) return new Map(rows.map(x => [num(x[key]), x[text]]));
+    }
+    return new Map();
+  })();
+}
+
+async function loadFrames(s, r, info, ep, eps = []) {
   try {
-    const rows = (await readParquet(dataUrl(r, info, ep), n => ['episode_index', 'timestamp', 'observation.state', 'subtask'].includes(n)))
+    // v3 data files hold many episodes: read only this one's rows (its global range, minus where the file starts).
+    let span = {};
+    if (ep.dataset_from_index != null) {
+      const same = eps.filter(e => e['data/chunk_index'] === ep['data/chunk_index'] && e['data/file_index'] === ep['data/file_index'] && e.dataset_from_index != null);
+      const start = same.reduce((a, e) => Math.min(a, e.dataset_from_index), ep.dataset_from_index);
+      span = { rowStart: ep.dataset_from_index - start, rowEnd: ep.dataset_to_index - start };
+    }
+    const rows = (await readParquet(dataUrl(r, info, ep), n => ['episode_index', 'timestamp', 'observation.state', 'subtask', 'task_index', 'subtask_index'].includes(n), span))
       .filter(x => x.episode_index === undefined || num(x.episode_index) === ep.episode_index);
     if (s.closed || !rows.length) return;
+    if (!ep.task && rows[0].task_index != null) {
+      const t = (await lookup(r, 'tasks')).get(num(rows[0].task_index));
+      if (t && !s.closed) $('pv-instr').textContent = ep.task = t;
+    }
+    if (rows[0].subtask === undefined && rows[0].subtask_index !== undefined) {
+      const map = await lookup(r, 'subtasks');
+      for (const x of rows) x.subtask = map.get(num(x.subtask_index)) || '';
+    }
+    if (s.closed) return;
     const t0 = rows[0].timestamp ?? 0;
     s.state = rows.map((x, k) => [x.timestamp != null ? x.timestamp - t0 : k / info.fps, Array.from(x['observation.state'] || [], Number)]);
     let cur = null;
