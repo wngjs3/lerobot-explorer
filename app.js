@@ -23,6 +23,12 @@ const DATASETS = [
     note: 'WidowX 250 arm in 24 toy-kitchen and tabletop scenes · up to 4 cameras · a language instruction per episode (NVIDIA LeRobot v3.0 port); CC BY 4.0' },
   { id: 'bridge-train', title: 'BridgeData V2 · train (256 px)', short: 'Bridge 256', kind: 'merged', repo: 'ZibinDong/bridgedatav2_train',
     note: 'BridgeData V2 train split from the TFDS release, one 256×256 camera per episode (LeRobot v3.0 port by ZibinDong)' },
+  { id: 'egodex', title: 'EgoDex', short: 'EgoDex', kind: 'folders', repo: 'griffinlabs/EgoDex-LeRobot-v3.0', roots: ['train', 'test'],
+    source: 'apple/ml-egodex',
+    note: 'Apple Vision Pro egocentric video of people doing dexterous tabletop tasks, with 3D hand and upper-body pose; one folder per task (LeRobot v3.0 port by griffinlabs); CC BY-NC-ND 4.0' },
+  { id: 'egoverse', title: 'EgoVerse', short: 'EgoVerse', kind: 'repos', gated: true, link: 'https://huggingface.co/collections/Jay-Ye/unidata',
+    ids: ['Jay-Ye/EgoVerse-Mecka-LeRobot-V3.0', 'Jay-Ye/EgoVerse-Scale-LeRobot-V3.0', 'Jay-Ye/EgoVerse-Aria-LeRobot-V3.0'],
+    note: 'Egocentric video of people doing everyday manipulation, with head pose, gaze and 3D hand keypoints; one card per capture source (LeRobot v3.0 ports by Jay-Ye); gated; CC BY-SA 4.0' },
 ];
 const DS = Object.fromEntries(DATASETS.map(d => [d.id, d]));
 
@@ -304,7 +310,7 @@ async function loadGroups(ds) {
     const dirs = ds.nested ? await cachedJSON(`dirs:${ds.id}`, WEEK, list) : await list();
     ds.groups = dirs.map(([p, name]) => ({ key: p, label: name, sub: p.split('/').slice(0, ds.roots[0].split('/').length).join(' · '), root: root(ds.repo, p + '/') }));
   } else {
-    const ids = await cachedJSON(`repos:${ds.id}`, WEEK, async () => ds.collection
+    const ids = ds.ids ? ds.ids.map(id => [id, !!ds.gated]) : await cachedJSON(`repos:${ds.id}`, WEEK, async () => ds.collection
       ? (await (await hf(`${HAPI}/collections/${ds.collection}`)).json()).items.filter(i => i.type === 'dataset').map(i => [i.id, !!i.gated])
       : (await pages(`${HAPI}/datasets?author=${encodeURIComponent(ds.author)}&limit=1000`)).map(d => [d.id, !!d.gated]));
     ds.groups = ids.map(([id, gated]) => ({ key: id, label: id.split('/').pop(), gated, root: root(id) }));
@@ -419,7 +425,7 @@ function setSortOptions(map, labels, value) {
 async function renderOverview(ds) {
   $('ds-title').textContent = ds.title;
   $('ds-note').textContent = ds.note;
-  $('ds-hf').href = ds.repo ? `${HFD}/${ds.repo}` : ds.collection ? `https://huggingface.co/collections/${ds.collection}` : `https://huggingface.co/${ds.author}`;
+  $('ds-hf').href = ds.repo ? `${HFD}/${ds.repo}` : ds.link ? ds.link : ds.collection ? `https://huggingface.co/collections/${ds.collection}` : `https://huggingface.co/${ds.author}`;
   setSortOptions(SORTS, SORT_LABELS, state.sort);
   $('tasks').innerHTML = '';
   $('stats').innerHTML = '';
