@@ -18,10 +18,13 @@ const DATASETS = [
     note: 'One dataset per robot × task, many embodiments; some are gated' },
   { id: 'tacverse', title: 'TacVerse', short: 'TacVerse', kind: 'folders', repo: 'TacVerse/TacVerse', roots: ['taccap-g1', 'xtac-umi-g1'], gated: true, hideCams: /tactile/i,
     note: 'Bimanual visuo-tactile (UMI grippers with Xense sensors), one folder per task; gated' },
-  { id: 'agibot', title: 'AgiBot World 2026', short: 'AgiBot', kind: 'folders', repo: 'RomanTHT/AgibotWorld2026-Lerobot3.0', taskTitles: true, nested: true,
+  { id: 'agibot', title: 'AgiBot World 2026', short: 'AgiBot 2026', kind: 'folders', repo: 'RomanTHT/AgibotWorld2026-Lerobot3.0', taskTitles: true, nested: true,
     roots: ['ImitationLearning/CommercialSpaces', 'ImitationLearning/Home', 'ReinforcementLearning/Home', 'ReinforcementLearning/Industry', 'RichInteraction/CommercialSpaces', 'RichInteraction/Home'],
     source: 'agibot-world/AgiBotWorld2026',
     note: 'AgiBot G2 humanoid, real homes / shops / factories, one folder per task (community LeRobot v3.0 port of the official release); CC BY-NC-SA 4.0' },
+  { id: 'agibot-beta', title: 'AgiBot World Beta', short: 'AgiBot Beta', kind: 'repos', collection: 'BAAI-DataCube/agibot-lerobot-v30-217-task-collection-6943bb610ed7622d6682f190',
+    only: /AgiBotWorld-Beta_/, strip: /^AgiBotWorld-Beta_G1_task_\d+_/, hideCams: /fisheye/,
+    note: 'The ~3,000-hour 2025 release: AgiBot A2D (Genie-1) in homes, supermarkets, offices and factories, one card per task (BAAI LeRobot v3.0 conversion, fisheye cameras hidden); CC BY-NC-SA 4.0' },
   { id: 'bridge', title: 'BridgeData V2', short: 'Bridge', kind: 'merged', repo: 'nvidia/BridgeData2_LeRobot_v3',
     note: 'WidowX 250 arm in 24 toy-kitchen and tabletop scenes · up to 4 cameras · a language instruction per episode (NVIDIA LeRobot v3.0 port); CC BY 4.0' },
   { id: 'bridge-train', title: 'BridgeData V2 · train (256 px)', short: 'Bridge 256', kind: 'merged', repo: 'ZibinDong/bridgedatav2_train',
@@ -344,7 +347,8 @@ async function loadGroups(ds) {
     const ids = ds.ids ? ds.ids.map(id => [id, !!ds.gated]) : await cachedJSON(`repos:${ds.id}`, WEEK, async () => ds.collection
       ? (await (await hf(`${HAPI}/collections/${ds.collection}`)).json()).items.filter(i => i.type === 'dataset').map(i => [i.id, !!i.gated])
       : (await pages(`${HAPI}/datasets?author=${encodeURIComponent(ds.author)}&limit=1000`)).map(d => [d.id, !!d.gated]));
-    ds.groups = ids.map(([id, gated]) => ({ key: id, label: id.split('/').pop(), gated, root: root(id) }));
+    ds.groups = ids.filter(([id]) => !ds.only || ds.only.test(id))
+      .map(([id, gated]) => ({ key: id, label: ds.strip ? id.split('/').pop().replace(ds.strip, '') : id.split('/').pop(), gated, root: root(id) }));
   }
   // Stats, robot types and task titles from the precomputed cache, so cards don't wait for one request each.
   for (const g of ds.groups) {
