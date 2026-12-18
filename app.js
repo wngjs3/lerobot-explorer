@@ -5,6 +5,7 @@
 //   repos   — one LeRobot root per Hugging Face repo (an org's datasets, or a collection)
 //   mcap    — raw MCAP clips (H.264 video topics), one group per skill folder, listed in a prebuilt index
 //   shards  — one group per delivery batch, each a few LeRobot roots (shards) picked on the group page; prebuilt index
+//   previews — raw (HDF5) task folders that also ship per-camera MP4 previews: the previews are played, no joint data
 import { parquetMetadataAsync, parquetSchema, parquetReadObjects } from 'https://cdn.jsdelivr.net/npm/hyparquet@1.33.2/+esm';
 import { compressors } from 'https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.3/+esm';
 import { openClip, clipThumb, ClipPlayer } from './mcap.js?v=2';
@@ -40,6 +41,14 @@ const DATASETS = [
   { id: 'human1m', title: 'PhysicalAI Human-1M · 100K h', short: 'Human-1M', kind: 'shards', repo: 'buckets/nvidia/human-1m-100k-oss', index: 'human1m.json',
     link: 'https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K',
     note: 'NVIDIA egocentric human demonstrations of real work: stereo head camera + wrist cameras, hand and head tracking, a task per episode; one card per delivery batch (LeRobot v3.0 shards in a Hugging Face bucket); CC BY 4.0' },
+  { id: 'robodojo', title: 'RoboDojo · sim training data', short: 'RoboDojo', kind: 'merged', repo: 'RoboDojo-Benchmark/RoboDojo', prefix: 'data/RoboDojo_lerobot_v30_video/',
+    note: 'Training demonstrations for the RoboDojo benchmark: 35 Isaac Sim bimanual tasks × 100 episodes, head + 2 wrist cameras (official LeRobot v3.0 copy); non-commercial research use' },
+  { id: 'robodojo-real', title: 'RoboDojo · real training data', short: 'RoboDojo Real', kind: 'previews', repo: 'RoboDojo-Benchmark/RoboDojo', base: 'data/RoboDojo_real',
+    episodes: 100, fps: 25, cams: ['cam_head', 'cam_left_wrist', 'cam_right_wrist'],
+    tasks: [['cap_pen', 'piper_x'], ['classify_objects', 'piper_x'], ['cover_blocks', 'arx_x5'], ['disassemble_LEGO', 'piper_x'], ['fill_pen_holder', 'piper'], ['hang_mugs', 'piper_x'],
+      ['insert_charger', 'piper'], ['insert_tubes', 'arx_x5'], ['make_bread', 'arx_x5'], ['make_food', 'arx_x5'], ['pack_and_pour_fruit', 'arx_x5'], ['pack_objects_into_backpack', 'piper_x'],
+      ['put_objects_into_basket', 'piper'], ['stack_and_cover_blocks', 'piper'], ['stack_bowls', 'piper'], ['stand_up_bottles', 'piper'], ['store_in_safe', 'arx_x5'], ['sweep_blocks', 'piper_x']],
+    note: 'Real-robot demonstrations for the RoboDojo benchmark: 18 tasks × 100 episodes on Piper, Piper X and ARX X5 arms. The raw data is HDF5, so the per-camera preview videos are played (no joint charts); non-commercial research use' },
 ];
 const DS = Object.fromEntries(DATASETS.map(d => [d.id, d]));
 
@@ -297,7 +306,7 @@ const facetMatch = (t, sel, extra = []) => FACETS.concat(extra).every(([n, f]) =
 async function loadGroups(ds) {
   if (ds.groups) return ds.groups;
   if (ds.kind === 'merged') {
-    const r = root(ds.repo);
+    const r = root(ds.repo, ds.prefix || '');
     const [info, eps] = await Promise.all([loadInfo(r), loadEpisodes(r)]);
     const by = new Map();
     for (const e of eps) {
@@ -311,6 +320,17 @@ async function loadGroups(ds) {
     ds.groups = [...by.values()].map(g => ({ ...g, episodes: g.eps.length, hours: g.frames / info.fps / 3600, info }));
     ds.all = { key: '*', label: 'All episodes', root: r, eps, episodes: eps.length, frames: eps.reduce((a, e) => a + e.length, 0), info };
     ds.all.hours = ds.all.frames / info.fps / 3600;
+  } else if (ds.kind === 'previews') {
+    // A fake v2 info whose video_path points at the preview MP4s; episodes have no known length until a video loads.
+    const info = { codebase_version: 'raw HDF5 · MP4 previews', fps: ds.fps, chunks_size: 1e9, video_path: 'preview_video/episode_{episode_index:07d}_{video_key}.mp4',
+      features: Object.fromEntries(ds.cams.map(c => [c, { dtype: 'video' }])) };
+    ds.fps = info.fps;
+    ds.groups = ds.tasks.map(([name, robot]) => {
+      const r = root(ds.repo, `${ds.base}/${name}/${robot}/`);
+      r.infoP = Promise.resolve(info);
+      r.epsP = Promise.resolve(Array.from({ length: ds.episodes }, (_, k) => ({ episode_index: k, length: 0, task: label(name) })));
+      return { key: name, label: name, robot, episodes: ds.episodes, root: r, info };
+    });
   } else if (ds.kind === 'mcap') {
     // [skill path, first clip of the first batch, [[batch folder, clips, bytes], ...]]
     const idx = await (await fetch(ds.index)).json();
@@ -525,6 +545,11 @@ function drawStats(ds) {
       .map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('');
     return;
   }
+  if (ds.kind === 'previews') {
+    $('stats').innerHTML = [['tasks', fmt(ds.groups.length)], ['episodes', fmt(ds.groups.reduce((a, g) => a + g.episodes, 0))], ['robots', fmt(new Set(ds.groups.map(g => g.robot)).size)],
+      ['cameras', ds.cams.length], ['fps', ds.fps]].map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('');
+    return;
+  }
   if (ds.kind === 'mcap') {
     const clips = ds.groups.reduce((a, g) => a + g.episodes, 0), gb = ds.groups.reduce((a, g) => a + g.gb, 0);
     $('stats').innerHTML = [['skills', fmt(ds.groups.length)], ['clips', fmt(clips)], ['TB', (gb / 1e3).toFixed(1)], ['MB / clip', fmt(gb * 1e3 / clips)], ['format', 'MCAP']]
@@ -548,6 +573,7 @@ function drawStats(ds) {
 const robotOf = g => g.robot || (g.info ? 'unknown' : null);
 const coverOf = (ds, g) => async () => {
   if (ds.kind === 'mcap') return { grab: () => mcapThumb(fileUrl(root(ds.repo), g.first)) };
+  if (ds.kind === 'previews') return { url: videoRef(g.root, g.info, { episode_index: 0, length: 0 }, ds.cams[0]).url, t: 1 };
   if (ds.kind === 'shards') { // video files aren't numbered from 000: take the first episode's
     const [info, eps] = await Promise.all([loadInfo(g.root), loadEpisodes(g.root)]);
     const v = eps[0] && videoRef(g.root, info, eps[0], cameras(info)[0]);
@@ -571,7 +597,7 @@ const coverOf = (ds, g) => async () => {
 
 // Robots mode needs every group's info.json (one small read each, cached for a week).
 async function loadAllInfo(ds) {
-  if (ds.infoLoading || ds.kind === 'merged' || ds.kind === 'mcap' || ds.kind === 'shards') return;
+  if (ds.infoLoading || ds.kind === 'merged' || ds.kind === 'mcap' || ds.kind === 'shards' || ds.kind === 'previews') return;
   ds.infoLoading = true;
   for (const g of ds.groups) if (g.gated && !token && !g.info) g.failed = true; // no point asking without a token
   const todo = ds.groups.filter(g => !g.info && !g.failed);
@@ -606,7 +632,7 @@ function drawItems(ds, items, { href, cover, rankFrom = 1 }) {
   box.innerHTML = '';
   const maxH = Math.max(1e-9, ...items.map(g => g.hours || 0));
   const mc = ds.kind === 'mcap';
-  const nums = g => ds.kind === 'shards' && !g.robotKey ? ['–', fmt(g.hours), '–'] : g.episodes == null ? ['…', '…', '…'] : mc ? [fmt(g.episodes), g.gb.toFixed(0), fmt(g.gb * 1e3 / g.episodes)]
+  const nums = g => ds.kind === 'shards' && !g.robotKey ? ['–', fmt(g.hours), '–'] : ds.kind === 'previews' && !g.robotKey ? [fmt(g.episodes), '–', '–'] : g.episodes == null ? ['…', '…', '…'] : mc ? [fmt(g.episodes), g.gb.toFixed(0), fmt(g.gb * 1e3 / g.episodes)]
     : [fmt(g.episodes), (g.hours || 0).toFixed(1), g.episodes ? ((g.hours || 0) * 3600 / g.episodes).toFixed(0) : '–'];
   let tbody;
   if (table) {
@@ -724,18 +750,20 @@ async function renderGroup(ds, key, shard) {
     pick.querySelectorAll('button').forEach(b => b.onclick = () => renderGroup(ds, key, b.dataset.s));
     eps = await loadEpisodes(r);
   } else {
-    r = ds.kind === 'folders' ? root(ds.repo, key + '/') : root(key);
+    r = ds.kind === 'previews' ? (await loadGroups(ds)).find(x => x.key === key)?.root : ds.kind === 'folders' ? root(ds.repo, key + '/') : root(key);
+    if (!r) return msg('Unknown task');
     eps = await loadEpisodes(r);
   }
   const info = await loadInfo(r);
   if (view !== v) return;
-  $('task-hf').href = ds.kind === 'merged' ? `${HFD}/${ds.repo}` : treeUrl(r);
+  $('task-hf').href = ds.kind === 'merged' && !ds.prefix ? `${HFD}/${ds.repo}` : treeUrl(r);
   Object.assign(v, { root: r, info, items: eps });
   const tasks = new Set(eps.map(e => e.task).filter(Boolean));
   if (ds.taskTitles && tasks.size) $('task-title').textContent = `${[...tasks][0].trim().replace(/\.$/, '')} · ${key.split('/').pop()}`;
   else if (ds.kind !== 'merged' && tasks.size === 1) $('task-prompt').textContent = `“${[...tasks][0]}”`;
   const secs = eps.reduce((a, e) => a + e.length, 0) / info.fps;
-  $('task-meta').textContent = [`${fmt(eps.length)} ep`, `${(secs / 3600).toFixed(1)} h`, `${(secs / eps.length).toFixed(1)} s/ep`, `${info.fps} fps`,
+  if (!secs) $('task-meta').textContent = [`${fmt(eps.length)} ep`, `${info.fps} fps`, `${cameras(info).length} cameras`, r.prefix.split('/').at(-2), info.codebase_version].join(' · ');
+  else $('task-meta').textContent = [`${fmt(eps.length)} ep`, `${(secs / 3600).toFixed(1)} h`, `${(secs / eps.length).toFixed(1)} s/ep`, `${info.fps} fps`,
     `${cameras(info).length} cameras`, info.robot_type && info.robot_type !== 'unknown' && info.robot_type, `LeRobot ${info.codebase_version}`].filter(Boolean).join(' · ');
   msg('');
   drawEpFacets(v);
@@ -778,7 +806,7 @@ function drawEpFacets(v) {
 
 function drawLengths(v) {
   const fps = v.info.fps, lens = v.items.map(e => e.length / fps);
-  if (lens.length < 2) return;
+  if (lens.length < 2 || !lens.some(Boolean)) { $('len-hist').innerHTML = ''; return; }
   let lo = Infinity, hi = -Infinity;
   for (const s of lens) { lo = Math.min(lo, s); hi = Math.max(hi, s); }
   lo = Math.floor(lo); hi = Math.ceil(hi);
@@ -836,7 +864,7 @@ function renderMore() {
     const el = document.createElement('button');
     el.className = 'ep';
     el.title = ep.task;
-    el.innerHTML = `<div class="cover"><img alt=""><span class="dur">${(ep.length / v.info.fps).toFixed(0)}s</span></div><code>episode ${ep.episode_index}</code>${showTask && ep.task ? `<p class="ep-task">${esc(ep.task)}</p>` : ''}`;
+    el.innerHTML = `<div class="cover"><img alt="">${ep.length ? `<span class="dur">${(ep.length / v.info.fps).toFixed(0)}s</span>` : ''}</div><code>episode ${ep.episode_index}</code>${showTask && ep.task ? `<p class="ep-task">${esc(ep.task)}</p>` : ''}`;
     const index = v.shown + k;
     el.onclick = () => openEpisode(v.list, index);
     $('episodes').appendChild(el);
@@ -871,7 +899,7 @@ async function openEpisode(list, i) {
   closePlayer();
   const info = v.info;
   const s = session = { closed: false, cams: [], dur: ep.length / info.fps, t: 0, playing: false, subtasks: [], state: [] };
-  document.querySelector('.pv-charts').classList.remove('hidden');
+  document.querySelector('.pv-charts').classList.toggle('hidden', !info.data_path);
   $('pv-title').textContent = $('task-title').textContent;
   $('pv-instr').textContent = ep.task;
   $('pv-id').textContent = `episode ${ep.episode_index} · ${i + 1} / ${list.length} · ${s.dur.toFixed(1)} s`;
@@ -892,14 +920,21 @@ async function openEpisode(list, i) {
     return { cam, fig, video: fig.querySelector('video'), ...videoRef(v.root, info, ep, cam) };
   });
   setupControls(s);
-  loadFrames(s, v.root, info, ep, v.items);
+  if (info.data_path) loadFrames(s, v.root, info, ep, v.items);
   const results = await Promise.allSettled(s.cams.map(async c => {
     const sg = await sign(c.url);
     if (s.closed) return;
     c.video.src = sg.url;
     c.video.playbackRate = s.speed;
     await new Promise((res, rej) => {
-      c.video.onloadedmetadata = () => { c.video.currentTime = c.from; res(); };
+      c.video.onloadedmetadata = () => {
+        if (!ep.length && c.video.duration) { // previews: the length is only known from the video
+          s.dur = Math.max(s.dur, c.video.duration); c.to = c.video.duration;
+          $('pv-seek').max = String(s.dur); $('pv-total').textContent = fmtTime(s.dur);
+          $('pv-id').textContent = `episode ${ep.episode_index} · ${i + 1} / ${list.length} · ${s.dur.toFixed(1)} s`;
+        }
+        c.video.currentTime = c.from; res();
+      };
       c.video.onerror = () => rej(new Error(c.video.error?.code === 4 ? 'codec not supported by this browser' : 'video error'));
     });
   }));
