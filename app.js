@@ -92,6 +92,12 @@ function rateLimited(r) {
   tick();
   bannerTimer = setInterval(tick, 1000);
 }
+// Collections are public, and fine-grained tokens without the collections scope get a 403 for them: ask without the token first.
+async function collection(id) {
+  const url = `${HAPI}/collections/${id}`;
+  const r = await fetch(url).catch(() => null);
+  return (r?.ok ? r : await hf(url)).json();
+}
 async function hf(url, opts = {}) {
   let r;
   for (let attempt = 0; ; attempt++) {
@@ -365,7 +371,7 @@ async function loadGroups(ds) {
     ds.groups = dirs.map(([p, name]) => ({ key: p, label: name, sub: p.split('/').slice(0, ds.roots[0].split('/').length).join(' · '), root: root(ds.repo, p + '/') }));
   } else {
     const ids = ds.ids ? ds.ids.map(id => [id, !!ds.gated]) : await cachedJSON(`repos:${ds.id}`, WEEK, async () => ds.collection
-      ? (await (await hf(`${HAPI}/collections/${ds.collection}`)).json()).items.filter(i => i.type === 'dataset').map(i => [i.id, !!i.gated])
+      ? (await collection(ds.collection)).items.filter(i => i.type === 'dataset').map(i => [i.id, !!i.gated])
       : (await pages(`${HAPI}/datasets?author=${encodeURIComponent(ds.author)}&limit=1000`)).map(d => [d.id, !!d.gated]));
     ds.groups = ids.filter(([id]) => !ds.only || ds.only.test(id))
       .map(([id, gated]) => ({ key: id, label: ds.strip ? id.split('/').pop().replace(ds.strip, '') : id.split('/').pop(), gated, root: root(id) }));
